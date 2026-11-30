@@ -174,7 +174,7 @@ jobs:
           sed -i "s/-DBRUCE_VERSION=/-DBRUCE_VERSION='\"$version\"' ; /g" ./platformio.ini
           sed -i "s/-DGIT_COMMIT_HASH='\"Homebrew\"'/!echo '-DGIT_COMMIT_HASH=\\\\\"'\$(git describe --always --dirty)'\\\\\"'/g" ./platformio.ini
 
-     - name: Inject API secrets
+      - name: Inject API secrets
         run: |
           sed -i "s|__GEMINI_API_KEY__|${{ secrets.GEMINI_API_KEY }}|g" platformio.ini
           sed -i "s|__SPOTIFY_CLIENT_ID__|${{ secrets.SPOTIFY_CLIENT_ID }}|g" platformio.ini
