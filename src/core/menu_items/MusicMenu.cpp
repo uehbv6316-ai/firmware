@@ -5,26 +5,36 @@
 #include "core/utils.h"
 #include <interface.h>
 
-#include <AudioFileSourceSD.h>
 #include <AudioFileSourceBuffer.h>
+#include <AudioFileSourceSD.h>
 #include <AudioGeneratorMP3.h>
 #include <AudioOutputI2SNoDAC.h>
 
 static AudioFileSourceSD *audioFile = nullptr;
-// Reads ahead into RAM so a slow/jittery SD read doesn't starve playback
-// mid-stream -- this is what actually fixes stuttering, not a GPIO change.
 static AudioFileSourceBuffer *audioBuffer = nullptr;
 static AudioGeneratorMP3 *mp3 = nullptr;
 static AudioOutputI2SNoDAC *audioOut = nullptr;
 static float volume = 0.6f; // 0.0 - 1.0
-static constexpr size_t AUDIO_BUFFER_BYTES = 4096; // try 8192 if still stuttering
+static constexpr size_t AUDIO_BUFFER_BYTES = 4096;
 
 void MusicMenu::optionsMenu() {
-    // loopSD runs its own full navigation loop (same one FileMenu uses) and
-    // returns the chosen file's path, or "" if the user backed all the way out.
     String picked = loopSD(SD, true, "mp3", "/MUSIC");
     if (picked != "") playScreen(picked);
     addOptionToMainMenu();
+}
+
+// Simple animated bar visualizer -- not a real spectrum analyzer (that needs
+// an FFT on the decoded samples, heavier than this board needs), just a
+// cheap "something is happening" animation that updates every redraw.
+static void drawVisualizer(int x, int y, int w, int h) {
+    const int BARS = 10;
+    int barW = w / BARS;
+    for (int i = 0; i < BARS; i++) {
+        int barH = 4 + random(h - 4);
+        int bx = x + i * barW;
+        tft.fillRect(bx, y + h - barH, barW - 2, barH, bruceConfig.priColor);
+        tft.fillRect(bx, y, barW - 2, h - barH, bruceConfig.bgColor);
+    }
 }
 
 void MusicMenu::playScreen(String filepath) {
@@ -33,26 +43,22 @@ void MusicMenu::playScreen(String filepath) {
     audioOut = new AudioOutputI2SNoDAC();
 
     // AudioOutputI2SNoDAC still needs all 3 I2S pins via SetPinout(bclk,
-    // wclk, dout), even though it bit-bangs a simulated bitstream instead
-    // of using a real I2S DAC chip. BCLK (0) and WCLK (15) are unused dummy
-    // pins -- nothing is wired to them, they just have to be valid GPIO
-    // numbers for the call to succeed. DOUT (22) is the real, confirmed
-    // audio signal pin going to the PAM8403.
+    // wclk, dout). BCLK (0) and WCLK (15) are unused dummy pins -- nothing
+    // is wired to them. DOUT (22) is the real, confirmed audio signal pin
+    // going to the PAM8403.
     audioOut->SetPinout(0, 15, 22);
     audioOut->SetGain(volume);
 
     mp3 = new AudioGeneratorMP3();
     mp3->begin(audioBuffer, audioOut);
 
-    tft.fillScreen(TFT_BLACK);
-    tft.setTextColor(TFT_WHITE, TFT_BLACK);
-    tft.setTextDatum(MC_DATUM);
     String name = filepath.substring(filepath.lastIndexOf('/') + 1);
-    tft.drawString(name, tftWidth / 2, tftHeight / 2 - 20, 2);
-    tft.drawString("Vol: " + String((int)(volume * 100)) + "%", tftWidth / 2, tftHeight / 2 + 10, 2);
-    tft.drawString("UP/DOWN=Vol  BACK=Stop", tftWidth / 2, tftHeight / 2 + 30, 2);
+    if (name.length() > 28) name = name.substring(0, 27) + "~";
 
     bool playing = true;
+    uint32_t lastRedraw = 0;
+    const uint32_t REDRAW_MS = 150;
+
     while (playing) {
         if (mp3->isRunning()) {
             if (!mp3->loop()) {
@@ -63,27 +69,38 @@ void MusicMenu::playScreen(String filepath) {
             playing = false;
         }
 
-        // Same input pattern as every other continuous-loop screen in
-        // Bruce -- no raw GPIO reads needed, it's all native check() calls
-        // now that the board has 6 real physical buttons.
         if (check(EscPress)) {
             mp3->stop();
             playing = false;
         }
-        if (check(NextPress)) { // physical UP button
+        if (check(NextPress)) { // volume up
             volume = min(1.0f, volume + 0.05f);
             audioOut->SetGain(volume);
-            tft.fillRect(0, tftHeight / 2, tftWidth, 20, TFT_BLACK);
-            tft.drawString("Vol: " + String((int)(volume * 100)) + "%", tftWidth / 2, tftHeight / 2 + 10, 2);
-            delay(120);
         }
-        if (check(PrevPress)) { // physical DOWN button
+        if (check(PrevPress)) { // volume down
             volume = max(0.0f, volume - 0.05f);
             audioOut->SetGain(volume);
-            tft.fillRect(0, tftHeight / 2, tftWidth, 20, TFT_BLACK);
-            tft.drawString("Vol: " + String((int)(volume * 100)) + "%", tftWidth / 2, tftHeight / 2 + 10, 2);
-            delay(120);
         }
+
+        // Redraw the whole screen on a timer instead of once at the start,
+        // so a stray partial redraw elsewhere in the firmware can't leave
+        // this screen stuck blank -- it heals itself every ~150ms.
+        uint32_t now = millis();
+        if (playing && now - lastRedraw >= REDRAW_MS) {
+            lastRedraw = now;
+
+            tft.fillScreen(TFT_BLACK);
+            tft.setTextColor(TFT_WHITE, TFT_BLACK);
+            tft.setTextDatum(MC_DATUM);
+            tft.drawString(name, tftWidth / 2, 24, 2);
+
+            drawVisualizer(20, tftHeight / 2 - 30, tftWidth - 40, 60);
+
+            tft.drawString("Vol: " + String((int)(volume * 100)) + "%", tftWidth / 2, tftHeight - 44, 2);
+            tft.drawString("UP/DOWN=Vol  BACK=Stop", tftWidth / 2, tftHeight - 20, 1);
+        }
+
+        delay(10);
     }
 
     delete mp3;
