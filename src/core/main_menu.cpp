@@ -19,6 +19,8 @@ MainMenu::MainMenu() {
 #endif
         &fileMenu,
         &musicMenu,
+        &spotifyMenu,
+        &aiChatMenu,
 #if !defined(LITE_VERSION) && !defined(DISABLE_INTERPRETER)
         &scriptsMenu,
 #endif
