@@ -3,6 +3,7 @@
 
 #include <MenuItemInterface.h>
 
+#include "menu_items/AIChatMenu.h"
 #include "menu_items/BleMenu.h"
 #include "menu_items/ClockMenu.h"
 #include "menu_items/ConfigMenu.h"
@@ -15,12 +16,15 @@
 #include "menu_items/MusicMenu.h"
 #include "menu_items/OthersMenu.h"
 #include "menu_items/ScriptsMenu.h"
+#include "menu_items/SpotifyMenu.h"
 #include "menu_items/WifiMenu.h"
 #include "menu_items/WireToolsMenu.h"
 class MainMenu {
 public:
     FileMenu fileMenu;
     MusicMenu musicMenu;
+    SpotifyMenu spotifyMenu;
+    AIChatMenu aiChatMenu;
     BleMenu bleMenu;
     ClockMenu clockMenu;
     ConnectMenu connectMenu;
