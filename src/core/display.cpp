@@ -642,6 +642,10 @@ int loopOptions(
             }
         }
 
+#ifdef PHONE_UI
+        // phone notifications: start the listener, show a banner on the home screen
+        if (menuType == MENU_TYPE_MAIN && phoneService()) redraw = true;
+#endif
         if (redraw) {
             menuOptionType = menuType; // updates menutype to the remote controller
             menuOptionLabel = subText;
@@ -851,9 +855,12 @@ int loopOptions(
                         );
                     vTaskDelay(10 / portTICK_RATE_MS);
                 }
-                tft.drawArc(
-                    tftWidth / 2, tftHeight / 2, 25, 15, 0, 360, bruceConfig.bgColor, bruceConfig.bgColor
-                );
+                // Erase the long-press ring -- only menus that drew it. On the main
+                // menu this left a black circle in the middle of the home screen.
+                if (menuType != MENU_TYPE_MAIN)
+                    tft.drawArc(
+                        tftWidth / 2, tftHeight / 2, 25, 15, 0, 360, bruceConfig.bgColor, bruceConfig.bgColor
+                    );
                 LongPress = false;
 #endif
                 if (millis() - _tmp > 700) { // longpress detected to exit
