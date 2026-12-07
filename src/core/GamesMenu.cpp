@@ -820,7 +820,7 @@ void play() {
 namespace g_prism {
 const uint16_t ACCENT = 0x05DF;
 const int BCOLS = 12, BROWS = 8, BW = 20, BH = 10, TOP = 40;
-const int PADY = 224, PADH = 6, BR = 3;
+const int PADY = 224, PADH = 6, BALL_R = 3;
 const char *const LEVELS[3][BROWS] = {
     {"............", "111111111111", "222222222222", "333333333333", "444444444444", "555555555555",
      "............", "............"},
@@ -862,8 +862,8 @@ void reset() {
 float ballSpeed() { return min(4.6f, 2.8f + (level - 1) * 0.35f + score * 0.0008f); }
 // Returns true if the ball box touches a brick (and breaks/cracks it).
 bool hitBrickAt(float x, float y) {
-    int c0 = (int)((x - BR) / BW), c1 = (int)((x + BR) / BW);
-    int r0 = (int)floorf((y - BR - TOP) / BH), r1 = (int)floorf((y + BR - TOP) / BH);
+    int c0 = (int)((x - BALL_R) / BW), c1 = (int)((x + BALL_R) / BW);
+    int r0 = (int)floorf((y - BALL_R - TOP) / BH), r1 = (int)floorf((y + BALL_R - TOP) / BH);
     for (int r = r0; r <= r1; r++)
         for (int c = c0; c <= c1; c++) {
             if (r < 0 || r >= BROWS || c < 0 || c >= BCOLS || !bricks[r][c]) continue;
@@ -907,8 +907,8 @@ void draw() {
     int p = (int)padX;
     roundF(p, PADY, padW, PADH, 3, C(255, 255, 255));
     roundF(p + 2, PADY + 2, padW - 4, PADH - 3, 2, C(80, 200, 255));
-    circleF((int)bx, (int)by, BR + 1, C(255, 120, 200));
-    circleF((int)bx, (int)by, BR - 1, COL_WHITE);
+    circleF((int)bx, (int)by, BALL_R + 1, C(255, 120, 200));
+    circleF((int)bx, (int)by, BALL_R - 1, COL_WHITE);
     topBar("PRISM BREAK", ACCENT);
     textN(score, SW - 10, 6, 2, COL_WHITE, 2);
     for (int i = 0; i < lives; i++) circleF(SW - 76 + i * 10, 11, 3, C(255, 120, 200));
@@ -931,7 +931,7 @@ void play() {
         padX = constrain(padX, 0.0f, (float)(SW - padW));
         if (stuck) {
             bx = padX + padW / 2;
-            by = PADY - BR - 1;
+            by = PADY - BALL_R - 1;
             if (PRESSED(ok) || PRESSED(u)) {
                 stuck = false;
                 float s = ballSpeed();
@@ -942,19 +942,19 @@ void play() {
             // move in 2 half-steps so a fast ball can't skip through a brick
             for (int step = 0; step < 2; step++) {
                 bx += vx / 2;
-                if (bx < BR) {
-                    bx = BR;
+                if (bx < BALL_R) {
+                    bx = BALL_R;
                     vx = fabsf(vx);
-                } else if (bx > SW - BR) {
-                    bx = SW - BR;
+                } else if (bx > SW - BALL_R) {
+                    bx = SW - BALL_R;
                     vx = -fabsf(vx);
                 } else if (hitBrickAt(bx, by)) {
                     bx -= vx / 2;
                     vx = -vx;
                 }
                 by += vy / 2;
-                if (by < 22 + BR) {
-                    by = 22 + BR;
+                if (by < 22 + BALL_R) {
+                    by = 22 + BALL_R;
                     vy = fabsf(vy);
                 } else if (hitBrickAt(bx, by)) {
                     by -= vy / 2;
@@ -962,14 +962,14 @@ void play() {
                 }
             }
             // paddle: bounce angle depends on where it hits
-            if (vy > 0 && by + BR >= PADY && by + BR <= PADY + PADH + 4 && bx >= padX - BR && bx <= padX + padW + BR) {
+            if (vy > 0 && by + BALL_R >= PADY && by + BALL_R <= PADY + PADH + 4 && bx >= padX - BALL_R && bx <= padX + padW + BALL_R) {
                 float hit = (bx - (padX + padW / 2)) / (padW / 2); // -1..1
                 hit = constrain(hit, -1.0f, 1.0f);
                 float ang = hit * 1.05f; // radians from vertical
                 float s = ballSpeed();
                 vx = s * sinf(ang);
                 vy = -s * cosf(ang);
-                by = PADY - BR - 1;
+                by = PADY - BALL_R - 1;
             }
             if (by > SH + 6) {
                 lives--;
