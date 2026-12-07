@@ -1,4 +1,5 @@
 #include "display.h"
+#include "phone_ui.h"
 #include "hal/power/gauge.h"
 #include "core/wifi/webInterface.h" // for server
 #include "core/wifi/wg.h"           //for isConnectedWireguard to print wireguard lock
@@ -633,7 +634,11 @@ int loopOptions(
             }
             if (millis() - _clock_bat_timer > 30000) {
                 _clock_bat_timer = millis();
+#ifdef PHONE_UI
+                redraw = true; // the phone home screen redraws its own status bar
+#else
                 drawStatusBar(); // update clock and battery status each 30s
+#endif
             }
         }
 
