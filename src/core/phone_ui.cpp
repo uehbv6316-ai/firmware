@@ -1,5 +1,6 @@
 #include "phone_ui.h"
 #include "core/display.h"
+#include <ESPAsyncWebServer.h>
 #include <WiFi.h>
 #include <globals.h>
 #include <math.h>
@@ -141,6 +142,8 @@ uint16_t phoneAppColor(const String &name, int index) {
     if (name == "Clock") return rgb(40, 40, 48);      // graphite
     if (name == "Others") return rgb(0, 190, 190);    // teal
     if (name == "Config") return rgb(142, 142, 147);  // grey
+    if (name == "Alerts") return rgb(255, 59, 48);    // notification red
+    if (name == "Games") return rgb(255, 204, 0);     // games yellow
     static const uint16_t fallback[] = {0xFD20, 0x07FF, 0xF81F, 0x87E0, 0xFBE0, 0x5D1F};
     return fallback[index % 6];
 }
@@ -160,27 +163,124 @@ void phoneDrawAppTile(int x, int y, int s, uint16_t color) {
 // Notifications
 // ============================================================================
 static std::vector<PhoneNotif> g_notifs;
-static bool g_newFlag = false;
+static volatile bool g_newFlag = false;
+static volatile bool g_homeRedraw = false;
+static SemaphoreHandle_t g_lock = nullptr;
+
+static void lockN() {
+    if (!g_lock) g_lock = xSemaphoreCreateMutex();
+    xSemaphoreTake(g_lock, portMAX_DELAY);
+}
+static void unlockN() { xSemaphoreGive(g_lock); }
 
 void phoneNotify(const String &app, const String &title, const String &text) {
+    lockN();
     g_notifs.insert(g_notifs.begin(), PhoneNotif{app, title, text, millis(), false});
     if (g_notifs.size() > 20) g_notifs.pop_back();
+    unlockN();
     g_newFlag = true;
 }
 int phoneUnreadCount() {
+    lockN();
     int n = 0;
     for (auto &x : g_notifs)
         if (!x.read) n++;
+    unlockN();
     return n;
 }
-std::vector<PhoneNotif> &phoneNotifs() { return g_notifs; }
-void phoneMarkAllRead() {
-    for (auto &x : g_notifs) x.read = true;
+std::vector<PhoneNotif> phoneNotifsSnapshot() {
+    lockN();
+    std::vector<PhoneNotif> copy = g_notifs;
+    unlockN();
+    return copy;
 }
-bool phoneTakeNewFlag() {
-    bool f = g_newFlag;
-    g_newFlag = false;
+void phoneMarkAllRead() {
+    lockN();
+    for (auto &x : g_notifs) x.read = true;
+    unlockN();
+}
+void phoneClearAll() {
+    lockN();
+    g_notifs.clear();
+    unlockN();
+}
+void phoneRequestHomeRedraw() { g_homeRedraw = true; }
+bool phoneTakeHomeRedraw() {
+    bool f = g_homeRedraw;
+    g_homeRedraw = false;
     return f;
+}
+
+String phoneAgo(uint32_t atMs) {
+    uint32_t s = (millis() - atMs) / 1000;
+    if (s < 60) return "now";
+    if (s < 3600) return String(s / 60) + "m";
+    if (s < 86400) return String(s / 3600) + "h";
+    return String(s / 86400) + "d";
+}
+
+String phoneScreenText(const String &in) {
+    // count characters: plain ASCII vs everything else (Arabic, emoji...)
+    int ascii = 0, other = 0;
+    for (size_t i = 0; i < in.length(); i++) {
+        uint8_t c = (uint8_t)in[i];
+        if (c < 0x80) ascii++;
+        else if (c >= 0xC0) other++;
+    }
+    if (other > 0 && other * 2 >= ascii) return "(Arabic / emoji message)";
+    String out;
+    for (size_t i = 0; i < in.length(); i++) {
+        uint8_t c = (uint8_t)in[i];
+        if (c == '\n' || c == '\r' || c == '\t') out += ' ';
+        else if (c >= 32 && c < 127) out += (char)c;
+        else if (c >= 0xC0) out += '?';
+    }
+    return out;
+}
+
+// ---- the listener (runs in the background, no matter which screen is open) --
+static AsyncWebServer *g_server = nullptr;
+
+static String param(AsyncWebServerRequest *req, const char *name) {
+    if (req->hasParam(name, true)) return req->getParam(name, true)->value(); // POST form
+    if (req->hasParam(name)) return req->getParam(name)->value();             // ?query
+    return "";
+}
+
+static void startListener() {
+    if (g_server) return;
+    g_server = new AsyncWebServer(PHONE_NOTIFY_PORT);
+    auto handler = [](AsyncWebServerRequest *req) {
+        String app = param(req, "app"), title = param(req, "title"), text = param(req, "text");
+        if (app == "" && title == "" && text == "") {
+            req->send(400, "text/plain", "missing app/title/text");
+            return;
+        }
+        if (app == "") app = "Phone";
+        phoneNotify(app, title, text);
+        req->send(200, "text/plain", "ok");
+    };
+    g_server->on("/notify", HTTP_GET, handler);
+    g_server->on("/notify", HTTP_POST, handler);
+    g_server->on("/", HTTP_GET, [](AsyncWebServerRequest *req) {
+        req->send(200, "text/plain", "ESP32 notifications: send to /notify?app=..&title=..&text=..");
+    });
+    g_server->begin();
+    Serial.println("[Notify] listening on port " + String(PHONE_NOTIFY_PORT));
+}
+
+String phoneNotifyUrl() {
+    if (WiFi.status() != WL_CONNECTED) return "";
+    return "http://" + WiFi.localIP().toString() + ":" + String(PHONE_NOTIFY_PORT) + "/notify";
+}
+
+static void chime() {
+    const int PIN = 22; // PAM8403 speaker input
+    tone(PIN, 1319, 70);
+    delay(90);
+    tone(PIN, 1760, 110);
+    delay(130);
+    noTone(PIN);
 }
 
 static String fit(const String &s, int maxChars) {
@@ -188,31 +288,83 @@ static String fit(const String &s, int maxChars) {
     return s.substring(0, maxChars - 2) + "..";
 }
 
+bool phoneService() {
+    static uint32_t lastCheck = 0;
+    if (!g_server && millis() - lastCheck > 2000) {
+        lastCheck = millis();
+        if (WiFi.status() == WL_CONNECTED) startListener();
+    }
+    if (!g_newFlag) return false;
+    g_newFlag = false;
+
+    std::vector<PhoneNotif> list = phoneNotifsSnapshot();
+    if (list.empty()) return false;
+    phoneDrawBanner(list.front());
+    chime();
+    // keep the banner up ~3.5 s, or until any button is pressed
+    uint32_t t0 = millis();
+    while (millis() - t0 < 3500) {
+        if (check(AnyKeyPress)) break;
+        delay(20);
+    }
+    // a button press used to dismiss the banner should not also move the menu
+    check(SelPress);
+    check(EscPress);
+    check(NextPress);
+    check(PrevPress);
+    check(UpPress);
+    check(DownPress);
+    phoneRequestHomeRedraw();
+    return true;
+}
+
+static uint16_t appColor(const String &app) {
+    String a = app;
+    a.toLowerCase();
+    if (a.indexOf("whatsapp") >= 0) return rgb(37, 211, 102);
+    if (a.indexOf("snap") >= 0) return rgb(255, 214, 0);
+    if (a.indexOf("instagram") >= 0) return rgb(225, 48, 108);
+    if (a.indexOf("messenger") >= 0 || a.indexOf("facebook") >= 0) return rgb(0, 132, 255);
+    if (a.indexOf("telegram") >= 0) return rgb(42, 171, 238);
+    if (a.indexOf("gmail") >= 0 || a.indexOf("mail") >= 0) return rgb(234, 67, 53);
+    if (a.indexOf("tiktok") >= 0) return rgb(20, 20, 20);
+    if (a.indexOf("phone") >= 0 || a.indexOf("call") >= 0) return rgb(52, 199, 89);
+    return rgb(10, 132, 255);
+}
+
+// Small rounded square with the app's first letter (used by banner + list).
+void phoneDrawAppBadge(int x, int y, int s, const String &app) {
+    uint16_t c = appColor(app);
+    tft.fillRoundRect(x, y, s, s, s / 4, c);
+    String a = app;
+    a.toLowerCase();
+    bool dark = a.indexOf("snap") >= 0; // yellow badge -> black letter
+    tft.setTextDatum(MC_DATUM);
+    tft.setTextSize(s >= 26 ? 2 : 1);
+    tft.setTextColor(dark ? TFT_BLACK : TFT_WHITE);
+    String first = app.length() ? app.substring(0, 1) : "?";
+    first.toUpperCase();
+    tft.drawString(first, x + s / 2, y + s / 2 + 1, 1);
+}
+
 void phoneDrawBanner(const PhoneNotif &n) {
     const int x = 6, y = 4, w = tftWidth - 12, h = 56;
-    uint16_t card = rgb(246, 246, 250);
     tft.fillRoundRect(x + 1, y + 3, w, h, 12, rgb(10, 10, 25)); // shadow
-    tft.fillRoundRect(x, y, w, h, 12, card);
+    tft.fillRoundRect(x, y, w, h, 12, rgb(246, 246, 250));
 
-    // app tile with the app's first letter
-    uint16_t c = n.app == "WhatsApp" ? rgb(37, 211, 102) : n.app == "Snapchat" ? rgb(255, 214, 0)
-                                                                              : rgb(10, 132, 255);
-    tft.fillRoundRect(x + 8, y + 10, 30, 30, 8, c);
-    tft.setTextDatum(MC_DATUM);
-    tft.setTextSize(2);
-    tft.setTextColor(n.app == "Snapchat" ? TFT_BLACK : TFT_WHITE);
-    tft.drawString(n.app.length() ? n.app.substring(0, 1) : "?", x + 23, y + 26, 1);
+    phoneDrawAppBadge(x + 8, y + 10, 30, n.app);
 
+    String title = phoneScreenText(n.title), text = phoneScreenText(n.text);
     tft.setTextDatum(TL_DATUM);
     tft.setTextSize(1);
     tft.setTextColor(rgb(120, 120, 130));
-    tft.drawString(fit(n.app, 20), x + 46, y + 7, 1);
+    tft.drawString(fit(phoneScreenText(n.app), 20), x + 46, y + 7, 1);
     tft.setTextDatum(TR_DATUM);
-    tft.drawString("now", x + w - 8, y + 7, 1);
+    tft.drawString(phoneAgo(n.atMs), x + w - 8, y + 7, 1);
     tft.setTextDatum(TL_DATUM);
     tft.setTextColor(rgb(20, 20, 25));
-    tft.drawString(fit(n.title, 28), x + 46, y + 20, 1);
+    tft.drawString(fit(title, 28), x + 46, y + 20, 1);
     tft.setTextColor(rgb(70, 70, 80));
-    tft.drawString(fit(n.text, 28), x + 46, y + 32, 1);
-    if ((int)n.text.length() > 28) tft.drawString(fit(n.text.substring(26), 28), x + 46, y + 43, 1);
+    tft.drawString(fit(text, 28), x + 46, y + 32, 1);
+    if ((int)text.length() > 28) tft.drawString(fit(text.substring(26), 28), x + 46, y + 43, 1);
 }
