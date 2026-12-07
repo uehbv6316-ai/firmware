@@ -278,8 +278,15 @@ void readPad() {
 #define PRESSED(k) (g_held.k && !g_prev.k)
 
 void clearMenuFlags() {
-    NextPress = PrevPress = UpPress = DownPress = SelPress = EscPress = false;
-    NextPagePress = PrevPagePress = AnyKeyPress = false;
+    NextPress = false;
+    PrevPress = false;
+    UpPress = false;
+    DownPress = false;
+    SelPress = false;
+    EscPress = false;
+    NextPagePress = false;
+    PrevPagePress = false;
+    AnyKeyPress = false;
 }
 void waitRelease() {
     uint32_t t0 = millis();
@@ -1010,7 +1017,7 @@ void play() {
 // ============================================================================
 namespace g_orb {
 const uint16_t ACCENT = 0xF9A6;
-const int ORB_ROWS = 18, ORB_COLS = 72, T = 12, OY = 24, R = 5;
+const int ORB_ROWS = 18, ORB_COLS = 72, TILE = 12, OY = 24, R = 5;
 // Map legend: # ground  B brick  ^ spikes  o gem  S spring  F portal
 //             e enemy (start)  P player start  . empty
 // Level 1: MEADOW
@@ -1117,11 +1124,11 @@ void loadLevel() {
         for (int c = 0; c < ORB_COLS; c++) {
             char ch = L[r][c];
             if (ch == 'P') {
-                startX = c * T + T / 2;
-                startY = r * T + T - R - 1;
+                startX = c * TILE + TILE / 2;
+                startY = r * TILE + TILE - R - 1;
                 ch = '.';
             } else if (ch == 'e') {
-                if (nEn < 8) en[nEn++] = {(float)(c * T + T / 2), (float)(r * T + T - R - 1), -0.6f, true};
+                if (nEn < 8) en[nEn++] = {(float)(c * TILE + TILE / 2), (float)(r * TILE + TILE - R - 1), -0.6f, true};
                 ch = '.';
             }
             map[r][c] = ch;
@@ -1147,8 +1154,8 @@ void reset() {
 }
 // Does the orb's box overlap a solid tile?
 bool boxSolid(float cx, float cy) {
-    int x0 = (int)floorf((cx - R) / T), x1 = (int)floorf((cx + R - 0.01f) / T);
-    int y0 = (int)floorf((cy - R) / T), y1 = (int)floorf((cy + R - 0.01f) / T);
+    int x0 = (int)floorf((cx - R) / TILE), x1 = (int)floorf((cx + R - 0.01f) / TILE);
+    int y0 = (int)floorf((cy - R) / TILE), y1 = (int)floorf((cy + R - 0.01f) / TILE);
     for (int ty = y0; ty <= y1; ty++)
         for (int tx = x0; tx <= x1; tx++)
             if (solid(at(tx, ty))) return true;
@@ -1170,8 +1177,8 @@ void physics() {
 
     x += vx;
     if (boxSolid(x, y)) {
-        if (vx > 0) x = floorf((x + R) / T) * T - R - 0.01f;
-        else if (vx < 0) x = floorf((x - R) / T) * T + T + R;
+        if (vx > 0) x = floorf((x + R) / TILE) * TILE - R - 0.01f;
+        else if (vx < 0) x = floorf((x - R) / TILE) * TILE + TILE + R;
         vx = 0;
     }
     if (x < R) x = R;
@@ -1185,12 +1192,12 @@ void physics() {
     bool grounded = false;
     if (boxSolid(x, y)) {
         if (vy > 0) {
-            y = floorf((y + R) / T) * T - R - 0.01f;
+            y = floorf((y + R) / TILE) * TILE - R - 0.01f;
             grounded = true;
             // a little bounce when landing hard: it's a ball after all
             vy = oldVy > 3.2f ? -oldVy * 0.32f : 0;
         } else {
-            y = floorf((y - R) / T) * T + T + R;
+            y = floorf((y - R) / TILE) * TILE + TILE + R;
             vy = 0;
         }
     }
@@ -1207,8 +1214,8 @@ void physics() {
     if (canCut && !g_held.u && !g_held.ok && vy < -2.5f) vy += 0.35f;
 
     // tiles the orb touches
-    int x0 = (int)floorf((x - R) / T), x1 = (int)floorf((x + R) / T);
-    int y0 = (int)floorf((y - R) / T), y1 = (int)floorf((y + R) / T);
+    int x0 = (int)floorf((x - R) / TILE), x1 = (int)floorf((x + R) / TILE);
+    int y0 = (int)floorf((y - R) / TILE), y1 = (int)floorf((y + R) / TILE);
     for (int ty = y0; ty <= y1; ty++)
         for (int tx = x0; tx <= x1; tx++) {
             char c = at(tx, ty);
@@ -1216,27 +1223,27 @@ void physics() {
                 map[ty][tx] = '.';
                 gems++;
                 score += 10;
-            } else if (c == 'S' && vy >= 0 && y + R > ty * T + 6) {
+            } else if (c == 'S' && vy >= 0 && y + R > ty * TILE + 6) {
                 vy = -8.6f;
                 coyote = 0;
                 canCut = false;
             } else if (c == '^') {
                 // only the pointy part hurts
-                if (y + R > ty * T + 5 && x + R > tx * T + 2 && x - R < tx * T + T - 2) die();
+                if (y + R > ty * TILE + 5 && x + R > tx * TILE + 2 && x - R < tx * TILE + TILE - 2) die();
             } else if (c == 'F') {
                 state = 2;
                 deathTick = 0;
             }
         }
-    if (y > ORB_ROWS * T + 20) die();
+    if (y > ORB_ROWS * TILE + 20) die();
 
     // enemies
     for (int i = 0; i < nEn; i++) {
         Enemy &e = en[i];
         if (!e.alive) continue;
         float nx = e.x + e.vx;
-        int ahead = (int)floorf((nx + (e.vx > 0 ? R : -R)) / T);
-        int row = (int)floorf(e.y / T);
+        int ahead = (int)floorf((nx + (e.vx > 0 ? R : -R)) / TILE);
+        int row = (int)floorf(e.y / TILE);
         if (solid(at(ahead, row)) || !solid(at(ahead, row + 1)) || at(ahead, row) == '^') e.vx = -e.vx;
         else e.x = nx;
         float dx = x - e.x, dy = y - e.y;
@@ -1250,30 +1257,30 @@ void physics() {
     }
     float target = x - 100;
     camX += (target - camX) * 0.2f;
-    camX = constrain(camX, 0.0f, (float)(ORB_COLS * T - SW));
+    camX = constrain(camX, 0.0f, (float)(ORB_COLS * TILE - SW));
 }
 void drawTile(char c, int sx, int sy, int tx, int ty) {
     switch (c) {
         case '#': {
             uint16_t d = DIRT[level];
-            fillR(sx, sy, T, T, d);
+            fillR(sx, sy, TILE, TILE, d);
             if (((tx * 7 + ty * 3) % 5) == 0) fillR(sx + 3, sy + 6, 2, 2, shadeC(d, 0.7f));
             if (((tx * 5 + ty * 11) % 7) == 0) fillR(sx + 8, sy + 3, 2, 2, shadeC(d, 1.25f));
             if (!solid(at(tx, ty - 1))) {
-                fillR(sx, sy, T, 4, GRASS[level]);
-                fillR(sx, sy + 4, T, 1, shadeC(GRASS[level], 0.6f));
+                fillR(sx, sy, TILE, 4, GRASS[level]);
+                fillR(sx, sy + 4, TILE, 1, shadeC(GRASS[level], 0.6f));
                 if (tx & 1) fillR(sx + 3, sy - 2, 2, 2, GRASS[level]);
             }
             break;
         }
         case 'B': {
             uint16_t b = C(235, 140, 60), m = C(150, 70, 30);
-            fillR(sx, sy, T, T, b);
-            fillR(sx, sy + 5, T, 1, m);
-            fillR(sx, sy + 11, T, 1, m);
+            fillR(sx, sy, TILE, TILE, b);
+            fillR(sx, sy + 5, TILE, 1, m);
+            fillR(sx, sy + 11, TILE, 1, m);
             fillR(sx + ((ty & 1) ? 3 : 8), sy, 1, 5, m);
             fillR(sx + ((ty & 1) ? 8 : 3), sy + 6, 1, 5, m);
-            fillR(sx, sy, T, 1, shadeC(b, 1.4f));
+            fillR(sx, sy, TILE, 1, shadeC(b, 1.4f));
             break;
         }
         case '^':
@@ -1311,12 +1318,12 @@ void draw() {
         if (top < g_y0 + STRIP) fillR(sxx, max(top, g_y0), 1, g_y0 + STRIP - max(top, g_y0), HILL[level]);
     }
     int cam = (int)camX;
-    int c0 = cam / T, c1 = (cam + SW) / T;
-    int r0 = max(0, (g_y0 - OY) / T - 1), r1 = min(ORB_ROWS - 1, (g_y0 + STRIP - OY) / T + 1);
+    int c0 = cam / TILE, c1 = (cam + SW) / TILE;
+    int r0 = max(0, (g_y0 - OY) / TILE - 1), r1 = min(ORB_ROWS - 1, (g_y0 + STRIP - OY) / TILE + 1);
     for (int ty = r0; ty <= r1; ty++)
         for (int tx = c0; tx <= c1 && tx < ORB_COLS; tx++) {
             char c = map[ty][tx];
-            if (c != '.') drawTile(c, tx * T - cam, OY + ty * T, tx, ty);
+            if (c != '.') drawTile(c, tx * TILE - cam, OY + ty * TILE, tx, ty);
         }
     // enemies: purple spiky rollers with eyes
     for (int i = 0; i < nEn; i++) {
