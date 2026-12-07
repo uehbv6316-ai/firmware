@@ -157,38 +157,57 @@ static NowPlaying getCurrentlyPlaying(const String &accessToken) {
     return np;
 }
 
+// Bruce only ships the small built-in font (font 1). Fonts 2/4 are NOT in
+// this build, so text drawn with them is invisible (that was the "black
+// screen"). Always draw with font 1 and make it bigger with setTextSize.
+
 // Draws a line centered, cut to fit the screen width.
-static void drawFit(const String &text, int y, int font) {
+static void drawFit(const String &text, int y, uint8_t size) {
+    tft.setTextSize(size);
     int maxW = tftWidth - 12;
     String s = text;
-    while (s.length() > 1 && tft.textWidth(s, font) > maxW) s.remove(s.length() - 1);
+    while (s.length() > 1 && tft.textWidth(s, 1) > maxW) s.remove(s.length() - 1);
     if (s.length() < text.length() && s.length() > 2) s = s.substring(0, s.length() - 2) + "..";
-    tft.drawString(s, tftWidth / 2, y, font);
+    tft.drawString(s, tftWidth / 2, y, 1);
 }
 
-// Draws a message that may contain '\n' as several centered lines.
-static void drawMultiline(const String &text, int yCenter, int font) {
-    std::vector<String> lines;
+// Splits text on '\n' and on word boundaries so it fits the screen.
+static std::vector<String> splitToWidth(const String &text, uint8_t size) {
+    int maxChars = (tftWidth - 12) / (6 * size);
+    std::vector<String> out;
     int start = 0;
-    while (true) {
+    while (start <= (int)text.length()) {
         int nl = text.indexOf('\n', start);
-        if (nl < 0) {
-            lines.push_back(text.substring(start));
-            break;
+        String para = (nl < 0) ? text.substring(start) : text.substring(start, nl);
+        while ((int)para.length() > maxChars) {
+            int cut = para.lastIndexOf(' ', maxChars);
+            if (cut <= 0) cut = maxChars;
+            out.push_back(para.substring(0, cut));
+            para = para.substring(cut);
+            para.trim();
         }
-        lines.push_back(text.substring(start, nl));
+        out.push_back(para);
+        if (nl < 0) break;
         start = nl + 1;
     }
-    int lineH = (font == 1) ? 12 : 18;
+    return out;
+}
+
+// Draws text (may contain '\n') as several centered lines around yCenter.
+static void drawMultiline(const String &text, int yCenter, uint8_t size, int maxLines = 6) {
+    std::vector<String> lines = splitToWidth(text, size);
+    if ((int)lines.size() > maxLines) lines.resize(maxLines);
+    int lineH = 10 * size;
     int y = yCenter - ((int)lines.size() - 1) * lineH / 2;
     for (auto &l : lines) {
-        drawFit(l, y, font);
+        drawFit(l, y, size);
         y += lineH;
     }
 }
 
 void SpotifyMenu::optionsMenu() {
     nowPlayingScreen();
+    tft.setTextSize(FM); // give the rest of Bruce its normal text size back
     addOptionToMainMenu();
 }
 
@@ -201,7 +220,7 @@ void SpotifyMenu::nowPlayingScreen() {
     tft.fillScreen(TFT_BLACK);
     tft.setTextColor(TFT_WHITE, TFT_BLACK);
     tft.setTextDatum(MC_DATUM);
-    tft.drawString("Connecting...", tftWidth / 2, tftHeight / 2, 2);
+    drawFit("Connecting...", tftHeight / 2, 2);
 
     while (true) {
         if (first || millis() - lastFetch > REFRESH_MS) {
@@ -232,16 +251,16 @@ void SpotifyMenu::nowPlayingScreen() {
                 Serial.println("[Spotify] " + status);
                 drawMultiline(status, tftHeight / 2, 2);
             } else if (np.track == "") {
-                tft.drawString("Nothing playing", tftWidth / 2, tftHeight / 2, 2);
+                drawMultiline("Nothing playing\nPlay a song on\nyour phone", tftHeight / 2, 2);
             } else {
                 tft.setTextColor(bruceConfig.priColor, TFT_BLACK);
-                tft.drawString(np.isPlaying ? "Now Playing" : "Paused", tftWidth / 2, 30, 2);
+                drawFit(np.isPlaying ? "Now Playing" : "Paused", 30, 2);
                 tft.setTextColor(TFT_WHITE, TFT_BLACK);
-                drawFit(np.track, tftHeight / 2 - 10, 2);
-                drawFit(np.artist, tftHeight / 2 + 14, 2);
+                drawMultiline(np.track, tftHeight / 2 - 14, 2, 3); // song name, up to 3 lines
+                drawMultiline(np.artist, tftHeight / 2 + 40, 1, 2); // artist, smaller
             }
             tft.setTextColor(TFT_DARKGREY, TFT_BLACK);
-            tft.drawString("BACK = exit", tftWidth / 2, tftHeight - 16, 1);
+            drawFit("BACK = exit", tftHeight - 16, 1);
         }
 
         if (check(EscPress)) break;
