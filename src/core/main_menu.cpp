@@ -1,4 +1,5 @@
 #include "main_menu.h"
+#include "phone_ui.h"
 #include "display.h"
 #include "utils.h"
 #include <globals.h>
@@ -47,7 +48,11 @@ void MainMenu::begin(void) {
     returnToMenu = false;
     options = {};
 
+#ifdef PHONE_UI
+    bool gridStyle = true; // phone-style home screen always uses the icon grid
+#else
     bool gridStyle = bruceConfig.mainMenuStyle == MAIN_MENU_GRID;
+#endif
 
     // Option::hover is a plain function pointer, so both renderers stay capture-less
     // and the grid one resolves its own position from the item pointer it receives.
@@ -124,6 +129,22 @@ int MainMenu::gridIndexOf(MenuItemInterface *item) {
 **  falls back to the minimum size, with paging, once even one column can't make cells that big.
 **********************************************************************/
 void MainMenu::buildGridLayout(int itemCount) {
+#ifdef PHONE_UI
+    // Phone home screen: 4 icons per row, 3 rows per page, under the status bar.
+    if (itemCount < 1) itemCount = 1;
+    _grid.cols = 4;
+    _grid.cellW = tftWidth / _grid.cols;
+    _grid.rows = (itemCount + _grid.cols - 1) / _grid.cols;
+    _grid.visibleRows = min(3, _grid.rows);
+    _grid.x = (tftWidth - _grid.cols * _grid.cellW) / 2;
+    _grid.y = PHONE_STATUS_H + 6;
+    _grid.cellH = (tftHeight - _grid.y - 12) / 3;
+    _grid.iconBox = min(_grid.cellW - 14, _grid.cellH - 20); // tile size
+    _grid.labelSize = 1;
+    _gridItemCount = itemCount;
+    _gridRotation = bruceConfigPins.rotation;
+    return;
+#endif
     // Floor so a cell never gets too small to tap/read — this is what triggers paging, not a
     // preferred size. Scaled by FP so it still means something on high-res boards.
     const int MIN_CELL_W = 54 * FP;
@@ -205,6 +226,29 @@ void MainMenu::drawGrid(int index) {
     bool redrawAll = _gridRedrawAll || scroll != _gridScroll;
     _gridScroll = scroll;
 
+#ifdef PHONE_UI
+    if (redrawAll) {
+        for (auto &opt : options) {
+            opt.w = 0;
+            opt.h = 0;
+        }
+        phoneDrawWallpaper(0, 0, tftWidth, tftHeight);
+        phoneDrawStatusBar();
+        int first = _gridScroll * _grid.cols;
+        int last = min(itemCount, first + _grid.visibleRows * _grid.cols);
+        for (int i = first; i < last; i++) drawGridCell(i, i == index);
+        drawGridScrollBar();
+    } else if (_gridLastIndex == index) {
+        phoneDrawStatusBar(); // periodic refresh (clock / WiFi / badge)
+    } else {
+        if (_gridLastIndex >= 0 && _gridLastIndex < itemCount) drawGridCell(_gridLastIndex, false);
+        drawGridCell(index, true);
+    }
+    _gridLastIndex = index;
+    _gridRedrawAll = false;
+    return;
+#endif
+
     if (redrawAll) {
         // Cells scrolled out of the visible window won't get a drawGridCell() call below to refresh
         // their tap rect, so clear everyone's first (mirrors drawOptions()'s same stale-rect concern).
@@ -250,6 +294,31 @@ void MainMenu::drawGridCell(int index, bool selected) {
     options[index].w = _grid.cellW;
     options[index].h = _grid.cellH;
 
+#ifdef PHONE_UI
+    {
+        MenuItemInterface *it = static_cast<MenuItemInterface *>(options[index].hoverPointer);
+        const int s = _grid.iconBox;
+        const int cx = x + _grid.cellW / 2;
+        const int tx = cx - s / 2, ty = y + 4;
+        uint16_t color = phoneAppColor(options[index].label, index);
+
+        phoneDrawWallpaper(x, y, _grid.cellW, _grid.cellH); // clear the cell
+        if (selected) {
+            // white rounded ring around the selected app
+            tft.drawRoundRect(tx - 4, ty - 4, s + 8, s + 8, s / 4 + 4, TFT_WHITE);
+            tft.drawRoundRect(tx - 3, ty - 3, s + 6, s + 6, s / 4 + 3, TFT_WHITE);
+        }
+        phoneDrawAppTile(tx, ty, s, color);
+        if (it) it->drawIconInBox(cx, ty + s / 2, s - 16, TFT_WHITE, color);
+
+        String label = options[index].label;
+        int maxChars = (_grid.cellW - 2) / 6;
+        phoneShadowText(
+            label.substring(0, maxChars), cx, ty + s + 10, 1, selected ? TFT_WHITE : (uint16_t)0xDEFB, MC_DATUM
+        );
+        return;
+    }
+#endif
     uint16_t bgColor = selected ? bruceConfig.priColor : bruceConfig.bgColor;
     uint16_t fgColor = selected ? bruceConfig.bgColor : bruceConfig.priColor;
 
@@ -276,6 +345,19 @@ void MainMenu::drawGridCell(int index, bool selected) {
 **  Thin indicator on the right telling there are more rows off screen
 **********************************************************************/
 void MainMenu::drawGridScrollBar() {
+#ifdef PHONE_UI
+    // phone-style page dots at the bottom
+    {
+        int pages = (_grid.rows + _grid.visibleRows - 1) / _grid.visibleRows;
+        int y = tftHeight - 7;
+        phoneDrawWallpaper(0, y - 4, tftWidth, 9);
+        if (pages <= 1) return;
+        int cur = _gridScroll / _grid.visibleRows;
+        int x = tftWidth / 2 - (pages - 1) * 5;
+        for (int p = 0; p < pages; p++) tft.fillCircle(x + p * 10, y, 2, p == cur ? TFT_WHITE : (uint16_t)0x8410);
+        return;
+    }
+#endif
     int barX = tftWidth - BORDER_OFFSET_FROM_SCREEN_EDGE - 4;
     int trackY = _grid.y;
     int trackH = _grid.visibleRows * _grid.cellH;
