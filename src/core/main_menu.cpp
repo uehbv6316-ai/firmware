@@ -22,6 +22,8 @@ MainMenu::MainMenu() {
         &musicMenu,
         &spotifyMenu,
         &aiChatMenu,
+        &gamesMenu,
+        &alertsMenu,
 #if !defined(LITE_VERSION) && !defined(DISABLE_INTERPRETER)
         &scriptsMenu,
 #endif
@@ -209,6 +211,9 @@ void MainMenu::drawGrid(int index) {
     int itemCount = options.size();
     if (itemCount < 1) return;
     if (index < 0 || index >= itemCount) index = 0;
+#ifdef PHONE_UI
+    if (phoneTakeHomeRedraw()) _gridRedrawAll = true; // a notification banner was drawn over us
+#endif
 
     if (itemCount != _gridItemCount || _gridRotation != bruceConfigPins.rotation) {
         buildGridLayout(itemCount);
