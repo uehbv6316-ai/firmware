@@ -4,7 +4,7 @@
 #include <MenuItemInterface.h>
 
 #include "menu_items/AIChatMenu.h"
-#include "menu_items/AlertsMenu.h"
+#include "AlertsMenu.h"
 #include "menu_items/BleMenu.h"
 #include "menu_items/ClockMenu.h"
 #include "menu_items/ConfigMenu.h"
@@ -12,7 +12,7 @@
 #include "menu_items/EthernetMenu.h"
 #include "menu_items/FMMenu.h"
 #include "menu_items/FileMenu.h"
-#include "menu_items/GamesMenu.h"
+#include "GamesMenu.h"
 #include "menu_items/IRMenu.h"
 #include "menu_items/LoRaMenu.h"
 #include "menu_items/MusicMenu.h"
