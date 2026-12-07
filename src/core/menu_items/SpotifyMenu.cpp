@@ -356,6 +356,97 @@ static bool drawCoverDisc(const uint8_t *jpg, size_t len) {
     return true;
 }
 
+// ---------------------------------------------------------------------------
+// Spinning cover: the album art is kept in RAM (132x132 pixels = ~35 KB) and
+// redrawn rotated a few degrees at a time, so it turns like a real CD.
+// If there is not enough RAM, the cover is drawn once, standing still.
+// ---------------------------------------------------------------------------
+static uint16_t *g_art = nullptr; // DISC_D x DISC_D pixels, plain square art
+static uint16_t g_rowBg[DISC_D];  // background colour of every disc row
+static float g_angle = 0;         // current rotation in degrees
+
+static void freeArt() {
+    if (g_art) free(g_art);
+    g_art = nullptr;
+}
+
+// Decodes the JPEG into g_art (square, scaled to DISC_D).
+static bool decodeToArt(const uint8_t *jpg, size_t len) {
+    freeArt();
+    g_art = (uint16_t *)malloc(DISC_D * DISC_D * sizeof(uint16_t));
+    if (!g_art) return false;
+    if (!JpegDec.decodeArray(jpg, len)) {
+        freeArt();
+        return false;
+    }
+    const int W = JpegDec.width, H = JpegDec.height;
+    const int S = min(W, H);
+    if (S <= 0) {
+        freeArt();
+        return false;
+    }
+    const int offX = (W - S) / 2, offY = (H - S) / 2;
+    while (JpegDec.read()) {
+        const uint16_t *p = JpegDec.pImage;
+        const int mw = JpegDec.MCUWidth, mh = JpegDec.MCUHeight;
+        const int sx0 = JpegDec.MCUx * mw - offX, sy0 = JpegDec.MCUy * mh - offY;
+        int tx0 = (int)ceilf(max(0, sx0) * (float)DISC_D / S);
+        int ty0 = (int)ceilf(max(0, sy0) * (float)DISC_D / S);
+        int tx1 = min((int)ceilf(min(S, sx0 + mw) * (float)DISC_D / S), DISC_D);
+        int ty1 = min((int)ceilf(min(S, sy0 + mh) * (float)DISC_D / S), DISC_D);
+        for (int ty = ty0; ty < ty1; ty++) {
+            int sy = constrain((int)(ty * (float)S / DISC_D) - sy0, 0, mh - 1);
+            for (int tx = tx0; tx < tx1; tx++) {
+                int sx = constrain((int)(tx * (float)S / DISC_D) - sx0, 0, mw - 1);
+                g_art[ty * DISC_D + tx] = p[sy * mw + sx];
+            }
+        }
+    }
+    const int top = DISC_CY - DISC_R;
+    for (int i = 0; i < DISC_D; i++) g_rowBg[i] = bgAt(top + i);
+    return true;
+}
+
+// Draws g_art rotated by `deg` degrees, one row at a time.
+static void drawSpinFrame(float deg) {
+    if (!g_art) return;
+    static uint16_t row[DISC_D];
+    const float rad = deg * 0.0174533f;
+    const int32_t c = (int32_t)(cosf(rad) * 1024), s = (int32_t)(sinf(rad) * 1024); // fixed point
+    const int left = DISC_CX - DISC_R, top = DISC_CY - DISC_R;
+    const int R2 = DISC_R * DISC_R, RIM2 = (DISC_R - 2) * (DISC_R - 2);
+    const int H2 = HOLE_R * HOLE_R, RING2 = (HOLE_R + 4) * (HOLE_R + 4);
+
+    bool swap = tft.getSwapBytes();
+    tft.setSwapBytes(true);
+    for (int ty = 0; ty < DISC_D; ty++) {
+        int dy = ty - DISC_R;
+        // only the part of this row that is inside the disc
+        int half = (int)sqrtf((float)(R2 - dy * dy));
+        if (half <= 0) continue;
+        int x0 = DISC_R - half, x1 = min(DISC_D, DISC_R + half + 1);
+        for (int tx = x0; tx < x1; tx++) {
+            int dx = tx - DISC_R;
+            int d2 = dx * dx + dy * dy;
+            uint16_t col;
+            if (d2 > R2 || d2 <= H2) col = g_rowBg[ty];
+            else if (d2 <= RING2) col = 0x18E3;
+            else if (d2 >= RIM2) col = RIM_COLOR;
+            else {
+                // rotate back to find which art pixel lands here
+                int sx = ((dx * c + dy * s) >> 10) + DISC_R;
+                int sy = ((-dx * s + dy * c) >> 10) + DISC_R;
+                sx = constrain(sx, 0, DISC_D - 1);
+                sy = constrain(sy, 0, DISC_D - 1);
+                col = g_art[sy * DISC_D + sx];
+            }
+            row[tx - x0] = col;
+        }
+        tft.pushImage(left + x0, top + ty, x1 - x0, 1, row);
+    }
+    tft.setSwapBytes(swap);
+}
+
 // Plain "vinyl" when there is no cover (or not enough memory).
 static void drawPlainDisc() {
     tft.fillCircle(DISC_CX, DISC_CY, DISC_R, 0x18C3);
@@ -466,6 +557,7 @@ static void drawMessage(const String &msg) {
 
 void SpotifyMenu::optionsMenu() {
     nowPlayingScreen();
+    freeArt(); // give the RAM back to the rest of Bruce
     tft.setTextSize(FM); // give the rest of Bruce its normal text size back
     tft.setTextDatum(TL_DATUM);
 }
@@ -510,6 +602,7 @@ void SpotifyMenu::nowPlayingScreen() {
 
             if (status.length()) {
                 if (status != shownError) {
+                    freeArt();
                     drawMessage(status);
                     shownError = status;
                     shownTrackId = "#";
@@ -519,7 +612,9 @@ void SpotifyMenu::nowPlayingScreen() {
                 bool wasError = shownError != "";
                 bool newImage = np.imageUrl != shownImage || wasError;
                 bool newTrack = np.trackId != shownTrackId || newImage;
-                bool resumed = np.isPlaying && !shownPlaying;
+                // coming back from pause: the still version needs a redraw to
+                // remove the pause sign (the spinning one redraws itself)
+                bool resumed = np.isPlaying && !shownPlaying && !g_art && shownTrackId != "#";
                 shownError = "";
 
                 if (newImage || resumed) {
@@ -532,8 +627,16 @@ void SpotifyMenu::nowPlayingScreen() {
                     fillBg(0, 0, tftWidth, tftHeight);
                     bool ok = false;
                     if (jpg) {
-                        ok = drawCoverDisc(jpg, len);
+                        // spinning version first; if RAM is short, draw it once standing still
+                        if (decodeToArt(jpg, len)) {
+                            drawSpinFrame(g_angle);
+                            ok = true;
+                        } else {
+                            ok = drawCoverDisc(jpg, len);
+                        }
                         free(jpg);
+                    } else {
+                        freeArt();
                     }
                     if (!ok) drawPlainDisc();
                     shownImage = np.imageUrl;
@@ -566,12 +669,18 @@ void SpotifyMenu::nowPlayingScreen() {
             if (np.durationMs && pos >= np.durationMs && millis() - lastPoll > 1500) lastPoll = 0;
         }
 
-        // ---- highlight travelling around the rim while playing -------------
-        if (showing && np.isPlaying && millis() - lastShine > 50) {
+        // ---- spin the CD while playing (or move the rim highlight) --------
+        if (showing && np.isPlaying && millis() - lastShine > 40) {
             lastShine = millis();
-            drawShine(true);
-            g_shine = (g_shine + 5) % 320;
-            drawShine(false);
+            if (g_art) {
+                g_angle += 4; // ~4 degrees per frame
+                if (g_angle >= 360) g_angle -= 360;
+                drawSpinFrame(g_angle);
+            } else {
+                drawShine(true);
+                g_shine = (g_shine + 5) % 320;
+                drawShine(false);
+            }
         }
 
         if (check(EscPress)) break;
