@@ -16,15 +16,28 @@
 #define GEMINI_API_KEY "SET_ME"
 #endif
 
-// "gemini-flash-latest" is Google's alias that always points at the current
-// Flash model, so this keeps working when Google retires an old model.
+// Models to try, in order. "...-latest" are Google's aliases that always point
+// at the current model, so they keep working when Google retires an old one.
 // (The old "gemini-2.0-flash" was shut down in 2026 -> HTTP 404.)
-#ifndef GEMINI_MODEL
-#define GEMINI_MODEL "gemini-flash-latest"
-#endif
+// If one model is busy (HTTP 503 "high demand") or out of quota (429), the
+// next one is tried automatically.
+static const char *GEMINI_MODELS[] = {
+    "gemini-flash-latest",
+    "gemini-flash-lite-latest",
+    "gemini-3.5-flash-lite",
+};
+static const int GEMINI_MODEL_COUNT = sizeof(GEMINI_MODELS) / sizeof(GEMINI_MODELS[0]);
 
 static const char CHARSET[] = " abcdefghijklmnopqrstuvwxyz0123456789.,?!-'";
 static const int CHARSET_LEN = sizeof(CHARSET) - 1; // -1 drops the trailing '\0'
+
+// Bruce only ships the small built-in font (font 1). Fonts 2/4 are NOT in
+// this build, so text drawn with them is invisible. Always draw with font 1
+// and make it bigger with setTextSize instead.
+static void txt(const String &s, int x, int y, uint8_t size) {
+    tft.setTextSize(size);
+    tft.drawString(s, x, y, 1);
+}
 
 // ---------------------------------------------------------------------------
 // Text helpers
@@ -93,12 +106,9 @@ static std::vector<String> wrapLines(const String &text, int maxChars) {
 // Gemini request
 // ---------------------------------------------------------------------------
 
-static String askGemini(const String &prompt) {
-    if (WiFi.status() != WL_CONNECTED) { return "No WiFi.\nConnect from the WiFi menu first, then try again."; }
-    if (String(GEMINI_API_KEY) == "SET_ME" || String(GEMINI_API_KEY).startsWith("__")) {
-        return "No API key in this build.\nCheck the GEMINI_API_KEY secret on GitHub, then rebuild.";
-    }
-
+// One request to one model. `code` gets the HTTP status (or a negative
+// connection error) so the caller can decide whether to try again.
+static String askGeminiOnce(const char *model, const String &prompt, int &code) {
     WiFiClientSecure client;
     client.setInsecure(); // skip certificate validation -- simplest option for a hobby project
     HTTPClient https;
@@ -106,10 +116,13 @@ static String askGemini(const String &prompt) {
     https.setConnectTimeout(15000);
     https.useHTTP10(true);          // no chunked encoding -> we can parse straight from the stream
 
-    String url = String("https://generativelanguage.googleapis.com/v1beta/models/") + GEMINI_MODEL +
+    String url = String("https://generativelanguage.googleapis.com/v1beta/models/") + model +
                  ":generateContent?key=" + GEMINI_API_KEY;
 
-    if (!https.begin(client, url)) { return "Could not start the connection."; }
+    if (!https.begin(client, url)) {
+        code = -1;
+        return "Could not start the connection.";
+    }
     https.addHeader("Content-Type", "application/json");
 
     JsonDocument reqDoc;
@@ -121,7 +134,7 @@ static String askGemini(const String &prompt) {
     String body;
     serializeJson(reqDoc, body);
 
-    int code = https.POST(body);
+    code = https.POST(body);
     String result;
 
     if (code == 200) {
@@ -171,8 +184,43 @@ static String askGemini(const String &prompt) {
         if (code == 429) result += "\n(Too many requests / quota. Wait a bit.)";
     }
     https.end();
-    Serial.println("[AIChat] HTTP " + String(code) + " -> " + result.substring(0, 200));
+    Serial.println("[AIChat] " + String(model) + " HTTP " + String(code) + " -> " + result.substring(0, 200));
     return result;
+}
+
+static void showStatus(const String &line1, const String &line2) {
+    tft.fillScreen(TFT_BLACK);
+    tft.setTextColor(TFT_WHITE, TFT_BLACK);
+    tft.setTextDatum(MC_DATUM);
+    txt(line1, tftWidth / 2, tftHeight / 2 - 10, 2);
+    txt(line2, tftWidth / 2, tftHeight / 2 + 14, 1);
+}
+
+// Tries each model in GEMINI_MODELS; busy/overloaded models get one quick
+// retry and then we move on to the next model.
+static String askGemini(const String &prompt) {
+    if (WiFi.status() != WL_CONNECTED) { return "No WiFi.\nConnect from the WiFi menu first, then try again."; }
+    if (String(GEMINI_API_KEY) == "SET_ME" || String(GEMINI_API_KEY).startsWith("__")) {
+        return "No API key in this build.\nCheck the GEMINI_API_KEY secret on GitHub, then rebuild.";
+    }
+
+    String result;
+    for (int m = 0; m < GEMINI_MODEL_COUNT; m++) {
+        for (int attempt = 0; attempt < 2; attempt++) {
+            showStatus("Asking Gemini...", String(GEMINI_MODELS[m]) + (attempt ? " (retry)" : ""));
+            int code = 0;
+            result = askGeminiOnce(GEMINI_MODELS[m], prompt, code);
+
+            if (code == 200) return result;
+            // Wrong/blocked API key: no other model will help either.
+            if (code == 400 || code == 401 || code == 403) return result;
+            // Busy / server hiccup / network glitch: wait a moment, retry once.
+            bool retryable = (code == 500 || code == 502 || code == 503 || code == 504 || code < 0);
+            if (!retryable) break; // 404 / 429 / others -> straight to the next model
+            if (attempt == 0) delay(2000);
+        }
+    }
+    return result; // every model failed: show the last error
 }
 
 // ---------------------------------------------------------------------------
@@ -181,6 +229,7 @@ static String askGemini(const String &prompt) {
 
 void AIChatMenu::optionsMenu() {
     typeScreen();
+    tft.setTextSize(FM); // give the rest of Bruce its normal text size back
     addOptionToMainMenu();
 }
 
@@ -206,25 +255,25 @@ void AIChatMenu::typeScreen() {
             tft.fillScreen(TFT_BLACK);
             tft.setTextColor(TFT_WHITE, TFT_BLACK);
             tft.setTextDatum(TL_DATUM);
-            tft.drawString("AI Chat (Gemini)", 8, 6, 2);
+            txt("AI Chat (Gemini)", 8, 6, 2);
 
             // last 2 lines of what has been typed so far
             String preview = message + "_";
-            const int LINE_CHARS = 26;
+            const int LINE_CHARS = (tftWidth - 16) / 12; // size 2 = 12px per char
             if ((int)preview.length() > LINE_CHARS * 2)
                 preview = preview.substring(preview.length() - LINE_CHARS * 2);
-            tft.drawString(preview.substring(0, min((int)preview.length(), LINE_CHARS)), 8, 30, 2);
-            if ((int)preview.length() > LINE_CHARS) tft.drawString(preview.substring(LINE_CHARS), 8, 48, 2);
+            txt(preview.substring(0, min((int)preview.length(), LINE_CHARS)), 8, 30, 2);
+            if ((int)preview.length() > LINE_CHARS) txt(preview.substring(LINE_CHARS), 8, 50, 2);
 
             tft.drawRect(tftWidth / 2 - 22, tftHeight / 2 - 12, 44, 44, TFT_CYAN);
             tft.setTextDatum(MC_DATUM);
             String ch = (CHARSET[charIndex] == ' ') ? "_" : String(CHARSET[charIndex]);
-            tft.drawString(ch, tftWidth / 2, tftHeight / 2 + 10, 4);
+            txt(ch, tftWidth / 2, tftHeight / 2 + 10, 4);
 
             tft.setTextDatum(TL_DATUM);
-            tft.drawString("UP/DOWN: letter  RIGHT: add", 8, tftHeight - 52, 1);
-            tft.drawString("LEFT: delete     OK: send", 8, tftHeight - 36, 1);
-            tft.drawString("BACK: exit", 8, tftHeight - 20, 1);
+            txt("UP/DOWN: letter  RIGHT: add", 8, tftHeight - 52, 1);
+            txt("LEFT: delete     OK: send", 8, tftHeight - 36, 1);
+            txt("BACK: exit", 8, tftHeight - 20, 1);
             redraw = false;
         }
 
@@ -248,10 +297,6 @@ void AIChatMenu::typeScreen() {
             String toSend = message;
             toSend.trim();
             if (toSend.length() > 0) {
-                tft.fillScreen(TFT_BLACK);
-                tft.setTextColor(TFT_WHITE, TFT_BLACK);
-                tft.setTextDatum(MC_DATUM);
-                tft.drawString("Asking Gemini...", tftWidth / 2, tftHeight / 2, 2);
                 String reply = askGemini(toSend);
                 replyScreen(reply);
                 message = "";
@@ -281,13 +326,13 @@ void AIChatMenu::replyScreen(const String &reply) {
             tft.fillScreen(TFT_BLACK);
             tft.setTextColor(TFT_WHITE, TFT_BLACK);
             tft.setTextDatum(TL_DATUM);
-            tft.drawString("Gemini:", 8, 6, 2);
+            txt("Gemini:", 8, 6, 2);
             for (int i = 0; i < VISIBLE && scroll + i < (int)lines.size(); i++) {
-                tft.drawString(lines[scroll + i], 8, TOP + i * LINE_H, 1);
+                txt(lines[scroll + i], 8, TOP + i * LINE_H, 1);
             }
             String footer = "BACK: done";
             if (maxScroll > 0) footer += "  UP/DOWN: scroll " + String(scroll + 1) + "/" + String(maxScroll + 1);
-            tft.drawString(footer, 8, tftHeight - 14, 1);
+            txt(footer, 8, tftHeight - 14, 1);
             redraw = false;
         }
 
