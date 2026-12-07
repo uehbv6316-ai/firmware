@@ -25,6 +25,10 @@ uint16_t phoneAppColor(const String &name, int index);
 void phoneDrawAppTile(int x, int y, int s, uint16_t color);
 
 // ---- notifications ----------------------------------------------------------
+// The device listens on http://<device IP>:8080/notify for notifications sent
+// by the phone (MacroDroid). Parameters: app, title, text (GET or POST form).
+static const int PHONE_NOTIFY_PORT = 8080;
+
 struct PhoneNotif {
     String app;   // e.g. "WhatsApp"
     String title; // usually the sender
@@ -32,13 +36,29 @@ struct PhoneNotif {
     uint32_t atMs;
     bool read;
 };
-// Adds a notification (newest first, keeps the last 20).
+// Adds a notification (newest first, keeps the last 20). Safe from any task.
 void phoneNotify(const String &app, const String &title, const String &text);
 int phoneUnreadCount();
-std::vector<PhoneNotif> &phoneNotifs();
+std::vector<PhoneNotif> phoneNotifsSnapshot();
 void phoneMarkAllRead();
-// True once after a new notification arrived (so the screen can show a banner).
-bool phoneTakeNewFlag();
-// Draws an iPhone-style banner card at the top of the screen. The caller
-// redraws its own screen afterwards.
+void phoneClearAll();
+// Device address to type into MacroDroid ("" when WiFi is off).
+String phoneNotifyUrl();
+// "2m", "1h"... since the notification arrived.
+String phoneAgo(uint32_t atMs);
+// Turns text into something the screen font can show (plain ASCII).
+String phoneScreenText(const String &in);
+
+// Call often from screens that want live notifications. Starts the
+// listener once WiFi is up; when a new notification arrived it plays a chime
+// and shows a banner for a few seconds. Returns true if it drew over the
+// screen (the caller must redraw everything).
+bool phoneService();
+// Rounded square with the app's first letter, coloured per app.
+void phoneDrawAppBadge(int x, int y, int s, const String &app);
+// Draws the banner card at the top of the screen.
 void phoneDrawBanner(const PhoneNotif &n);
+
+// The home screen uses this to know it must repaint fully.
+void phoneRequestHomeRedraw();
+bool phoneTakeHomeRedraw();
