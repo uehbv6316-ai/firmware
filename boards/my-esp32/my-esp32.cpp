@@ -29,8 +29,10 @@ void _setup_gpio() {
         (gpio_num_t)18, (gpio_num_t)19, (gpio_num_t)23, (gpio_num_t)5
     };
 
-    // No RF/NRF24/IR hardware wired yet -- left unset on purpose.
-    // Add a line like bruceConfigPins.irTx = <pin>; here later if an IR LED is added.
+    // IR (confirmed wiring): transmitter LED on GPIO 2, receiver OUT on GPIO 4.
+    // These are only the defaults -- the Config menu can still change them.
+    bruceConfigPins.irTx = 2;
+    bruceConfigPins.irRx = 4;
 
     hal_buttons_init(buttonsCfg(), 6);
 
