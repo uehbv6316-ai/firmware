@@ -5,6 +5,7 @@
 
 #include "menu_items/AIChatMenu.h"
 #include "AlertsMenu.h"
+#include "ChatMenu.h"
 #include "menu_items/BleMenu.h"
 #include "menu_items/ClockMenu.h"
 #include "menu_items/ConfigMenu.h"
@@ -29,6 +30,7 @@ public:
     AIChatMenu aiChatMenu;
     GamesMenu gamesMenu;
     AlertsMenu alertsMenu;
+    ChatMenu chatMenu;
     BleMenu bleMenu;
     ClockMenu clockMenu;
     ConnectMenu connectMenu;
