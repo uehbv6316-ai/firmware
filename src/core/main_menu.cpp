@@ -23,6 +23,7 @@ MainMenu::MainMenu() {
         &spotifyMenu,
         &aiChatMenu,
         &gamesMenu,
+        &chatMenu,
         &alertsMenu,
 #if !defined(LITE_VERSION) && !defined(DISABLE_INTERPRETER)
         &scriptsMenu,
